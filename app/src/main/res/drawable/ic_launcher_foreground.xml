@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Simple broom/sparkle mark on transparent background (adaptive icon foreground). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- handle -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M62,18 L70,26 L48,58 L40,50 Z" />
+    <!-- brush head -->
+    <path
+        android:fillColor="#B2DFDB"
+        android:pathData="M38,52 L52,66 L44,88 Q42,92 38,90 L26,84 Q22,82 24,78 Z" />
+    <!-- sparkles -->
+    <path
+        android:fillColor="#FFD54F"
+        android:pathData="M78,30 L81,39 L90,42 L81,45 L78,54 L75,45 L66,42 L75,39 Z" />
+    <path
+        android:fillColor="#FFD54F"
+        android:pathData="M84,60 L86,66 L92,68 L86,70 L84,76 L82,70 L76,68 L82,66 Z" />
+</vector>
