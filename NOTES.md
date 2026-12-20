@@ -45,6 +45,10 @@ gradle wrapper --gradle-version 8.7
 ./gradlew assembleDebug
 ```
 
+GitHub Actions uses the Android SDK already installed on `ubuntu-latest`
+(`$ANDROID_HOME` / `sdkmanager`) and installs `platforms;android-35` plus
+`build-tools;35.0.0`. CI does not request the removed legacy `tools` package.
+
 Unit tests cover trash metadata order, fallback timestamps, restore, 30-day
 expiry, empty trash, duplicate detection (including large-file verification),
 and formatting/categorization.
