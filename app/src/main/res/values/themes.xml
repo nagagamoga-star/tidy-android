@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose handles colours; this just gives a sensible window background. -->
+    <style name="Theme.Tidy" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/background_light</item>
+    </style>
+</resources>
