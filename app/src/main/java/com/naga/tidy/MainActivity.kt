@@ -6,17 +6,12 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.ui.Modifier
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.core.content.ContextCompat
 import com.naga.tidy.data.Prefs
 import com.naga.tidy.ui.TidyApp
+import com.naga.tidy.ui.theme.TidyTheme
 import com.naga.tidy.work.ReminderWorker
 
 class MainActivity : ComponentActivity() {
@@ -25,6 +20,7 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* result ignored */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         if (Prefs.reminderEnabled(this)) {
@@ -39,14 +35,8 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
-            MaterialTheme(colorScheme = colors) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    TidyApp()
-                }
+            TidyTheme {
+                TidyApp()
             }
         }
     }
