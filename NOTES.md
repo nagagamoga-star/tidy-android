@@ -5,6 +5,12 @@
 Tidy is a single-module Android app (Kotlin, Jetpack Compose, Material 3).
 
 - `MainActivity` hosts the Compose UI and schedules the weekly reminder.
+- `ui/theme/` holds the design tokens (`TidyPalette`), the Material 3 light and
+  dark schemes, typography, shapes and extras such as the cyan-violet gradient.
+  `ui/components/` holds the reusable pieces (cards, buttons, chips, dialog,
+  storage ring, bottom bar, icons, haptics). Screens live in `ui/*Screen*.kt`;
+  `TidyApp.kt` wires state, permissions, navigation and the selection bar.
+  See `docs/REDESIGN_PLAN.md` for the redesign decisions.
 - `TidyViewModel` owns scan, duplicate, apps, trash, folder, and clutter state.
   Scan and duplicate jobs are cancelled from the UI with a **Cancel** button.
 - `Scanner` walks shared storage roots through `StorageWalker` and never
@@ -67,4 +73,5 @@ Unit tests cover trash metadata order, fallback timestamps, restore, 30-day
 expiry, empty trash, duplicate detection (including large-file verification
 and cancellation), scan cancellation, folder rollup and ranking, clutter
 classification, empty-folder safety, MIME-type mapping, thumbnail sampling,
-and formatting/categorization.
+and formatting/categorization. `TidyContrastTest` checks WCAG contrast of the
+palette tokens in both themes.
