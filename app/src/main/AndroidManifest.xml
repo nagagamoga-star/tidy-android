@@ -20,13 +20,23 @@
     <!-- No INTERNET permission: Tidy is fully offline. -->
 
     <!-- Android 11+ hides other packages unless they match a <queries> entry.
-         Launcher apps (and Call of Duty: Mobile) must be visible on the Apps screen. -->
+         Launcher apps (and Call of Duty: Mobile) must be visible on the Apps screen.
+         VIEW intents let Tidy see which apps can open a tapped file. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
         <package android:name="com.activision.callofduty.shooter" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="content" />
+        </intent>
     </queries>
 
     <application
@@ -46,5 +56,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

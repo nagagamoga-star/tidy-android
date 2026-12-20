@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Shared storage files Tidy already scanned, including Trash copies. -->
+    <external-path
+        name="shared"
+        path="." />
+</paths>

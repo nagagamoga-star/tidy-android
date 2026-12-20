@@ -7,26 +7,38 @@ import com.naga.tidy.data.AppStats
 import com.naga.tidy.data.AppStorage
 import com.naga.tidy.data.Category
 import com.naga.tidy.data.CategoryTotal
+import com.naga.tidy.data.Clutter
 import com.naga.tidy.data.DuplicateGroup
+import com.naga.tidy.data.EmptyFolder
+import com.naga.tidy.data.EmptyFolderCleaner
 import com.naga.tidy.data.FileItem
+import com.naga.tidy.data.FolderStat
+import com.naga.tidy.data.FolderStats
 import com.naga.tidy.data.Prefs
 import com.naga.tidy.data.Scanner
 import com.naga.tidy.data.TrashItem
 import com.naga.tidy.data.TrashManager
 import com.naga.tidy.data.formatBytes
 import com.naga.tidy.data.reclaimableTrashBytes
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 data class TidyUiState(
     val scanning: Boolean = false,
     val scannedCount: Int = 0,
     val hasScanned: Boolean = false,
     val files: List<FileItem> = emptyList(),
+    val folders: List<FolderStat> = emptyList(),
+    val emptyFolders: List<EmptyFolder> = emptyList(),
+    val scanRoots: List<Pair<String, String>> = emptyList(),
     val deviceUsedBytes: Long = 0,
     val deviceTotalBytes: Long = 0,
     val oldDays: Int = 90,
@@ -62,6 +74,18 @@ data class TidyUiState(
         get() = files.filter { it.rootGroup == "Download" }
             .sortedByDescending { it.sizeBytes }
 
+    val largestFolders: List<FolderStat>
+        get() = FolderStats.rankLargest(folders)
+
+    val emptyFiles: List<FileItem>
+        get() = Clutter.emptyFiles(files)
+
+    val junkFiles: List<FileItem>
+        get() = Clutter.junkFiles(files)
+
+    val apkFiles: List<FileItem>
+        get() = Clutter.apkFiles(files)
+
     val trashBytes: Long get() = reclaimableTrashBytes(trash)
 }
 
@@ -75,29 +99,51 @@ class TidyViewModel(application: Application) : AndroidViewModel(application) {
     )
     val state: StateFlow<TidyUiState> = _state.asStateFlow()
 
+    private var scanJob: Job? = null
+    private var duplicatesJob: Job? = null
+
     fun scan() {
         if (_state.value.scanning) return
+        scanJob?.cancel()
         _state.value = _state.value.copy(scanning = true, scannedCount = 0)
-        viewModelScope.launch {
-            val files = withContext(Dispatchers.IO) {
-                TrashManager.purgeExpired()
-                Scanner.scan { count ->
-                    _state.value = _state.value.copy(scannedCount = count)
+        scanJob = viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    TrashManager.purgeExpired()
+                    Scanner.scan(
+                        onProgress = { count ->
+                            _state.value = _state.value.copy(scannedCount = count)
+                        },
+                        isActive = { isActive }
+                    )
                 }
+                val (used, total) = withContext(Dispatchers.IO) { Scanner.deviceSpace() }
+                val trash = withContext(Dispatchers.IO) { TrashManager.listTrash() }
+                _state.value = _state.value.copy(
+                    scanning = false,
+                    hasScanned = true,
+                    files = result.files,
+                    folders = result.folders,
+                    emptyFolders = result.emptyFolders,
+                    scanRoots = result.roots,
+                    deviceUsedBytes = used,
+                    deviceTotalBytes = total,
+                    trash = trash,
+                    duplicates = emptyList(),
+                    duplicatesChecked = false
+                )
+            } catch (e: CancellationException) {
+                _state.value = _state.value.copy(
+                    scanning = false,
+                    message = "Scan cancelled."
+                )
+                throw e
             }
-            val (used, total) = withContext(Dispatchers.IO) { Scanner.deviceSpace() }
-            val trash = withContext(Dispatchers.IO) { TrashManager.listTrash() }
-            _state.value = _state.value.copy(
-                scanning = false,
-                hasScanned = true,
-                files = files,
-                deviceUsedBytes = used,
-                deviceTotalBytes = total,
-                trash = trash,
-                duplicates = emptyList(),
-                duplicatesChecked = false
-            )
         }
+    }
+
+    fun cancelScan() {
+        scanJob?.cancel()
     }
 
     fun setOldDays(days: Int) {
@@ -107,17 +153,33 @@ class TidyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun findDuplicates() {
         if (_state.value.findingDuplicates) return
+        duplicatesJob?.cancel()
         _state.value = _state.value.copy(findingDuplicates = true)
-        viewModelScope.launch {
-            val groups = withContext(Dispatchers.IO) {
-                Scanner.findDuplicates(_state.value.files)
+        duplicatesJob = viewModelScope.launch {
+            try {
+                val groups = withContext(Dispatchers.IO) {
+                    Scanner.findDuplicates(
+                        files = _state.value.files,
+                        isActive = { isActive }
+                    )
+                }
+                _state.value = _state.value.copy(
+                    duplicates = groups,
+                    findingDuplicates = false,
+                    duplicatesChecked = true
+                )
+            } catch (e: CancellationException) {
+                _state.value = _state.value.copy(
+                    findingDuplicates = false,
+                    message = "Duplicate search cancelled."
+                )
+                throw e
             }
-            _state.value = _state.value.copy(
-                duplicates = groups,
-                findingDuplicates = false,
-                duplicatesChecked = true
-            )
         }
+    }
+
+    fun cancelDuplicates() {
+        duplicatesJob?.cancel()
     }
 
     fun loadApps() {
@@ -153,9 +215,11 @@ class TidyViewModel(application: Application) : AndroidViewModel(application) {
                 items.filter { TrashManager.moveToTrash(it) }.map { it.path }.toSet()
             }
             val trash = withContext(Dispatchers.IO) { TrashManager.listTrash() }
+            val remaining = _state.value.files.filter { it.path !in movedPaths }
             val held = items.filter { it.path in movedPaths }.sumOf { it.sizeBytes }
             _state.value = _state.value.copy(
-                files = _state.value.files.filter { it.path !in movedPaths },
+                files = remaining,
+                folders = FolderStats.rollup(remaining, _state.value.scanRoots),
                 duplicates = _state.value.duplicates
                     .map { group ->
                         group.copy(files = group.files.filter { it.path !in movedPaths })
@@ -168,6 +232,36 @@ class TidyViewModel(application: Application) : AndroidViewModel(application) {
                     "Moved ${movedPaths.size} file(s) to trash. " +
                         "${formatBytes(held)} is still held there for 30 days — " +
                         "space is freed only when trash is emptied or expires."
+                }
+            )
+        }
+    }
+
+    /**
+     * Removes empty folders after the user confirms. Each folder is listed
+     * again immediately before deletion and skipped if anything appeared.
+     */
+    fun removeEmptyFolders(folders: List<EmptyFolder>) {
+        viewModelScope.launch {
+            val trashDir = withContext(Dispatchers.IO) { TrashManager.trashDir() }
+            val removed = withContext(Dispatchers.IO) {
+                folders.mapNotNull { folder ->
+                    val dir = File(folder.path)
+                    if (EmptyFolderCleaner.removeIfStillEmpty(dir, trashDir)) folder.path else null
+                }.toSet()
+            }
+            val skipped = folders.size - removed.size
+            _state.value = _state.value.copy(
+                emptyFolders = _state.value.emptyFolders.filter { it.path !in removed },
+                message = when {
+                    removed.isEmpty() ->
+                        "Those folders were left alone. They were no longer empty, " +
+                            "or they are protected."
+                    skipped > 0 ->
+                        "Removed ${removed.size} empty folder(s). " +
+                            "$skipped folder(s) were no longer empty and were kept."
+                    else ->
+                        "Removed ${removed.size} empty folder(s)."
                 }
             )
         }
@@ -222,6 +316,10 @@ class TidyViewModel(application: Application) : AndroidViewModel(application) {
     fun setReminderEnabled(enabled: Boolean) {
         Prefs.setReminderEnabled(getApplication<Application>(), enabled)
         _state.value = _state.value.copy(reminderEnabled = enabled)
+    }
+
+    fun showMessage(text: String) {
+        _state.value = _state.value.copy(message = text)
     }
 
     fun clearMessage() {
