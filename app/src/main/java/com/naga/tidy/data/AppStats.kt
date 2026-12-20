@@ -3,7 +3,9 @@ package com.naga.tidy.data
 import android.app.AppOpsManager
 import android.app.usage.StorageStatsManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.os.Process
 import android.os.storage.StorageManager
 
@@ -15,6 +17,10 @@ import android.os.storage.StorageManager
  * Note: this reports sizes only. Android does not let one app clear another
  * app's cache or delete its files (e.g. CODM's data in Android/data), so
  * the UI deep-links to each app's system storage page instead.
+ *
+ * Android 11+ hides most installed packages unless the manifest declares
+ * matching <queries>. Tidy asks for launcher apps and Call of Duty: Mobile
+ * so the Apps screen can see them.
  */
 object AppStats {
 
@@ -41,14 +47,15 @@ object AppStats {
         val pm = context.packageManager
         val user = Process.myUserHandle()
 
-        val apps = try {
-            pm.getInstalledApplications(0)
-        } catch (e: Exception) {
-            return emptyList()
-        }
-
+        val packages = visiblePackages(pm)
         val result = ArrayList<AppStorage>()
-        for (info in apps) {
+        for (packageName in packages) {
+            val info = try {
+                pm.getApplicationInfo(packageName, 0)
+            } catch (e: Exception) {
+                continue
+            }
+
             // Skip pure system apps with no launcher presence noise, but keep
             // updated system apps and anything with meaningful cache.
             val isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
@@ -77,5 +84,28 @@ object AppStats {
             }
         }
         return result.sortedByDescending { it.cacheBytes }
+    }
+
+    /**
+     * Launcher apps plus CODM. Relies on the manifest <queries> block so
+     * Android 11+ package visibility does not hide them.
+     */
+    internal fun visiblePackages(pm: PackageManager): Set<String> {
+        val packages = LinkedHashSet<String>()
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        try {
+            pm.queryIntentActivities(launcher, 0).forEach { resolve ->
+                packages.add(resolve.activityInfo.packageName)
+            }
+        } catch (_: Exception) {
+        }
+        packages.add(CODM_PACKAGE)
+        try {
+            pm.getInstalledApplications(0).forEach { info ->
+                packages.add(info.packageName)
+            }
+        } catch (_: Exception) {
+        }
+        return packages
     }
 }

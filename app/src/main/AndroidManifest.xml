@@ -19,6 +19,16 @@
 
     <!-- No INTERNET permission: Tidy is fully offline. -->
 
+    <!-- Android 11+ hides other packages unless they match a <queries> entry.
+         Launcher apps (and Call of Duty: Mobile) must be visible on the Apps screen. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <package android:name="com.activision.callofduty.shooter" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
