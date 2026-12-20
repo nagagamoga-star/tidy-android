@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.provider.Settings
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -17,10 +19,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -49,18 +53,32 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.naga.tidy.data.AppStats
 import com.naga.tidy.data.AppStorage
+import com.naga.tidy.data.Category
+import com.naga.tidy.data.EmptyFolder
 import com.naga.tidy.data.FileItem
+import com.naga.tidy.data.FileOpener
+import com.naga.tidy.data.FilePreview
+import com.naga.tidy.data.FolderStat
+import com.naga.tidy.data.FolderStats
+import com.naga.tidy.data.OpenResult
+import com.naga.tidy.data.ThumbnailLoader
 import com.naga.tidy.data.TrashItem
+import com.naga.tidy.data.categoryForExtension
 import com.naga.tidy.data.formatBytes
 import com.naga.tidy.work.ReminderWorker
 import java.text.SimpleDateFormat
@@ -79,7 +97,16 @@ private enum class FilesPane(val label: String) {
     LARGEST("Largest"),
     OLD("Old"),
     DOWNLOADS("Downloads"),
-    DUPLICATES("Duplicates")
+    DUPLICATES("Duplicates"),
+    FOLDERS("Folders"),
+    CLUTTER("Clutter")
+}
+
+private enum class ClutterPane(val label: String) {
+    EMPTY_FILES("Empty files"),
+    EMPTY_FOLDERS("Empty folders"),
+    JUNK("Junk"),
+    APKS("APKs")
 }
 
 @Composable
@@ -131,6 +158,16 @@ fun TidyApp(viewModel: TidyViewModel = viewModel()) {
         state.files.filter { it.path in selected }
     }
 
+    fun openPath(path: String) {
+        when (FileOpener.open(context, path)) {
+            OpenResult.OPENED -> Unit
+            OpenResult.MISSING -> viewModel.showMessage("That file is no longer there.")
+            OpenResult.NO_APP -> viewModel.showMessage(
+                "No app on this phone can open that file type."
+            )
+        }
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
@@ -180,6 +217,7 @@ fun TidyApp(viewModel: TidyViewModel = viewModel()) {
                         Dest.HOME -> HomeScreen(
                             state = state,
                             onScan = { viewModel.scan() },
+                            onCancelScan = { viewModel.cancelScan() },
                             onOpenFiles = { pane ->
                                 filesPane = pane
                                 dest = Dest.FILES
@@ -198,7 +236,11 @@ fun TidyApp(viewModel: TidyViewModel = viewModel()) {
                             onSelect = { selected = it },
                             onClear = { selected = emptySet() },
                             onFindDuplicates = { viewModel.findDuplicates() },
-                            onOldDays = { viewModel.setOldDays(it) }
+                            onCancelScan = { viewModel.cancelScan() },
+                            onCancelDuplicates = { viewModel.cancelDuplicates() },
+                            onOldDays = { viewModel.setOldDays(it) },
+                            onOpenFile = { openPath(it) },
+                            onRemoveEmptyFolders = { viewModel.removeEmptyFolders(it) }
                         )
                         Dest.APPS -> AppsScreen(
                             state = state,
@@ -212,7 +254,8 @@ fun TidyApp(viewModel: TidyViewModel = viewModel()) {
                             trashBytes = state.trashBytes,
                             onRestore = { viewModel.restore(it) },
                             onDeleteForever = { viewModel.deleteForever(it) },
-                            onEmptyTrash = { viewModel.emptyTrash() }
+                            onEmptyTrash = { viewModel.emptyTrash() },
+                            onOpenFile = { openPath(it) }
                         )
                         Dest.SETTINGS -> SettingsScreen(
                             state = state,
@@ -298,6 +341,7 @@ fun TidyApp(viewModel: TidyViewModel = viewModel()) {
 private fun HomeScreen(
     state: TidyUiState,
     onScan: () -> Unit,
+    onCancelScan: () -> Unit,
     onOpenFiles: (FilesPane) -> Unit,
     onOpenTrash: () -> Unit,
     onOpenApps: () -> Unit
@@ -330,11 +374,10 @@ private fun HomeScreen(
                     }
                     Spacer(Modifier.height(12.dp))
                     if (state.scanning) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator()
-                            Spacer(Modifier.width(12.dp))
-                            Text("Scanning… ${state.scannedCount} files so far")
-                        }
+                        ScanProgressRow(
+                            label = "Scanning… ${state.scannedCount} files so far",
+                            onCancel = onCancelScan
+                        )
                     } else {
                         Button(onClick = onScan) {
                             Text(if (state.hasScanned) "Scan again" else "Scan now")
@@ -384,6 +427,11 @@ private fun HomeScreen(
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { onOpenFiles(FilesPane.DUPLICATES) }) { Text("Duplicates") }
+                OutlinedButton(onClick = { onOpenFiles(FilesPane.FOLDERS) }) { Text("Folders") }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onOpenFiles(FilesPane.CLUTTER) }) { Text("Clutter") }
                 OutlinedButton(onClick = onOpenApps) { Text("Apps") }
             }
         }
@@ -429,8 +477,15 @@ private fun FilesScreen(
     onSelect: (Set<String>) -> Unit,
     onClear: () -> Unit,
     onFindDuplicates: () -> Unit,
-    onOldDays: (Int) -> Unit
+    onCancelScan: () -> Unit,
+    onCancelDuplicates: () -> Unit,
+    onOldDays: (Int) -> Unit,
+    onOpenFile: (String) -> Unit,
+    onRemoveEmptyFolders: (List<EmptyFolder>) -> Unit
 ) {
+    var openFolder by remember { mutableStateOf<FolderStat?>(null) }
+    LaunchedEffect(pane) { openFolder = null }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -457,7 +512,9 @@ private fun FilesScreen(
                     onToggle = onToggle,
                     onSelectAll = { onSelect(state.largest.map { it.path }.toSet()) },
                     onClear = onClear,
-                    scanning = state.scanning
+                    scanning = state.scanning,
+                    onCancelScan = onCancelScan,
+                    onOpenFile = onOpenFile
                 )
                 FilesPane.OLD -> Column(modifier = Modifier.fillMaxSize()) {
                     Row(
@@ -486,7 +543,9 @@ private fun FilesScreen(
                             onToggle = onToggle,
                             onSelectAll = { onSelect(state.oldFiles.map { it.path }.toSet()) },
                             onClear = onClear,
-                            scanning = state.scanning
+                            scanning = state.scanning,
+                            onCancelScan = onCancelScan,
+                            onOpenFile = onOpenFile
                         )
                     }
                 }
@@ -496,7 +555,9 @@ private fun FilesScreen(
                     onToggle = onToggle,
                     onSelectAll = { onSelect(state.downloads.map { it.path }.toSet()) },
                     onClear = onClear,
-                    scanning = state.scanning
+                    scanning = state.scanning,
+                    onCancelScan = onCancelScan,
+                    onOpenFile = onOpenFile
                 )
                 FilesPane.DUPLICATES -> DuplicatesScreen(
                     state = state,
@@ -510,7 +571,31 @@ private fun FilesScreen(
                                 .toSet()
                         )
                     },
-                    onFind = onFindDuplicates
+                    onFind = onFindDuplicates,
+                    onCancel = onCancelDuplicates,
+                    onOpenFile = onOpenFile
+                )
+                FilesPane.FOLDERS -> FoldersScreen(
+                    state = state,
+                    openFolder = openFolder,
+                    onOpenFolder = { openFolder = it },
+                    onBack = { openFolder = null },
+                    selected = selected,
+                    onToggle = onToggle,
+                    onSelect = onSelect,
+                    onClear = onClear,
+                    onCancelScan = onCancelScan,
+                    onOpenFile = onOpenFile
+                )
+                FilesPane.CLUTTER -> ClutterScreen(
+                    state = state,
+                    selected = selected,
+                    onToggle = onToggle,
+                    onSelect = onSelect,
+                    onClear = onClear,
+                    onCancelScan = onCancelScan,
+                    onOpenFile = onOpenFile,
+                    onRemoveEmptyFolders = onRemoveEmptyFolders
                 )
             }
         }
@@ -526,7 +611,9 @@ private fun FileListScreen(
     onToggle: (String) -> Unit,
     onSelectAll: () -> Unit,
     onClear: () -> Unit,
-    scanning: Boolean
+    scanning: Boolean,
+    onCancelScan: () -> Unit,
+    onOpenFile: (String) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -541,14 +628,11 @@ private fun FileListScreen(
             TextButton(onClick = onClear) { Text("Clear") }
         }
         if (scanning) {
-            Row(
-                modifier = Modifier.padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                CircularProgressIndicator()
-                Spacer(Modifier.width(12.dp))
-                Text("Scanning…")
-            }
+            ScanProgressRow(
+                label = "Scanning…",
+                onCancel = onCancelScan,
+                modifier = Modifier.padding(16.dp)
+            )
         } else if (items.isEmpty()) {
             Text(
                 "Nothing here. Run a scan from Home, or enjoy the space.",
@@ -560,7 +644,8 @@ private fun FileListScreen(
                     FileRow(
                         item = item,
                         checked = item.path in selected,
-                        onToggle = { onToggle(item.path) }
+                        onToggle = { onToggle(item.path) },
+                        onOpen = { onOpenFile(item.path) }
                     )
                     HorizontalDivider()
                 }
@@ -576,7 +661,9 @@ private fun DownloadsScreen(
     onToggle: (String) -> Unit,
     onSelectAll: () -> Unit,
     onClear: () -> Unit,
-    scanning: Boolean
+    scanning: Boolean,
+    onCancelScan: () -> Unit,
+    onOpenFile: (String) -> Unit
 ) {
     val grouped = remember(items) {
         items.groupBy { it.category }
@@ -599,14 +686,11 @@ private fun DownloadsScreen(
             TextButton(onClick = onClear) { Text("Clear") }
         }
         if (scanning) {
-            Row(
-                modifier = Modifier.padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                CircularProgressIndicator()
-                Spacer(Modifier.width(12.dp))
-                Text("Scanning…")
-            }
+            ScanProgressRow(
+                label = "Scanning…",
+                onCancel = onCancelScan,
+                modifier = Modifier.padding(16.dp)
+            )
         } else if (items.isEmpty()) {
             Text("Downloads is empty (or not scanned yet).", modifier = Modifier.padding(16.dp))
         } else {
@@ -624,7 +708,8 @@ private fun DownloadsScreen(
                         FileRow(
                             item = item,
                             checked = item.path in selected,
-                            onToggle = { onToggle(item.path) }
+                            onToggle = { onToggle(item.path) },
+                            onOpen = { onOpenFile(item.path) }
                         )
                         HorizontalDivider()
                     }
@@ -640,7 +725,9 @@ private fun DuplicatesScreen(
     selected: Set<String>,
     onToggle: (String) -> Unit,
     onSelectExtras: () -> Unit,
-    onFind: () -> Unit
+    onFind: () -> Unit,
+    onCancel: () -> Unit,
+    onOpenFile: (String) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -668,14 +755,11 @@ private fun DuplicatesScreen(
         }
         Spacer(Modifier.height(8.dp))
         if (state.findingDuplicates) {
-            Row(
-                modifier = Modifier.padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                CircularProgressIndicator()
-                Spacer(Modifier.width(12.dp))
-                Text("Hashing same-size files…")
-            }
+            ScanProgressRow(
+                label = "Hashing same-size files…",
+                onCancel = onCancel,
+                modifier = Modifier.padding(16.dp)
+            )
         } else if (!state.duplicatesChecked) {
             Button(onClick = onFind, modifier = Modifier.padding(horizontal = 16.dp)) {
                 Text("Find duplicates")
@@ -697,7 +781,8 @@ private fun DuplicatesScreen(
                         FileRow(
                             item = item,
                             checked = item.path in selected,
-                            onToggle = { onToggle(item.path) }
+                            onToggle = { onToggle(item.path) },
+                            onOpen = { onOpenFile(item.path) }
                         )
                         HorizontalDivider()
                     }
@@ -708,7 +793,311 @@ private fun DuplicatesScreen(
 }
 
 @Composable
-private fun FileRow(item: FileItem, checked: Boolean, onToggle: () -> Unit) {
+private fun FoldersScreen(
+    state: TidyUiState,
+    openFolder: FolderStat?,
+    onOpenFolder: (FolderStat) -> Unit,
+    onBack: () -> Unit,
+    selected: Set<String>,
+    onToggle: (String) -> Unit,
+    onSelect: (Set<String>) -> Unit,
+    onClear: () -> Unit,
+    onCancelScan: () -> Unit,
+    onOpenFile: (String) -> Unit
+) {
+    if (state.scanning) {
+        ScanProgressRow(
+            label = "Scanning…",
+            onCancel = onCancelScan,
+            modifier = Modifier.padding(16.dp)
+        )
+        return
+    }
+
+    if (openFolder != null) {
+        val files = remember(state.files, openFolder.path) {
+            FolderStats.filesInFolder(state.files, openFolder.path)
+        }
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onBack) { Text("Back") }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(openFolder.name, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "${files.size} files • ${formatBytes(files.sumOf { it.sizeBytes })}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+            FileListScreen(
+                title = openFolder.rootGroup,
+                subtitle = openFolder.path,
+                items = files,
+                selected = selected,
+                onToggle = onToggle,
+                onSelectAll = { onSelect(files.map { it.path }.toSet()) },
+                onClear = onClear,
+                scanning = false,
+                onCancelScan = onCancelScan,
+                onOpenFile = onOpenFile
+            )
+        }
+        return
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Text(
+            "Largest folders",
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
+        Text(
+            "Sizes include every scanned file inside the folder. Tap a folder to review its files.",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+        )
+        if (!state.hasScanned) {
+            Text("Run a scan from Home to rank folders.", modifier = Modifier.padding(16.dp))
+        } else if (state.largestFolders.isEmpty()) {
+            Text("No folders to show.", modifier = Modifier.padding(16.dp))
+        } else {
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                items(state.largestFolders, key = { it.path }) { folder ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenFolder(folder) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                folder.name,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "${folder.rootGroup} • ${folder.fileCount} files",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Text(
+                                folder.path,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(formatBytes(folder.totalBytes), fontWeight = FontWeight.SemiBold)
+                    }
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClutterScreen(
+    state: TidyUiState,
+    selected: Set<String>,
+    onToggle: (String) -> Unit,
+    onSelect: (Set<String>) -> Unit,
+    onClear: () -> Unit,
+    onCancelScan: () -> Unit,
+    onOpenFile: (String) -> Unit,
+    onRemoveEmptyFolders: (List<EmptyFolder>) -> Unit
+) {
+    var pane by remember { mutableStateOf(ClutterPane.EMPTY_FILES) }
+    var selectedFolders by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmFolders by remember { mutableStateOf(false) }
+    LaunchedEffect(pane) {
+        selectedFolders = emptySet()
+        onClear()
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ClutterPane.entries.forEach { item ->
+                if (item == pane) {
+                    Button(onClick = { pane = item }) { Text(item.label) }
+                } else {
+                    OutlinedButton(onClick = { pane = item }) { Text(item.label) }
+                }
+            }
+        }
+
+        if (state.scanning) {
+            ScanProgressRow(
+                label = "Scanning…",
+                onCancel = onCancelScan,
+                modifier = Modifier.padding(16.dp)
+            )
+            return
+        }
+
+        when (pane) {
+            ClutterPane.EMPTY_FILES -> FileListScreen(
+                title = "Empty files",
+                subtitle = "${state.emptyFiles.size} zero-byte file(s). Safe to review; they go to Trash.",
+                items = state.emptyFiles,
+                selected = selected,
+                onToggle = onToggle,
+                onSelectAll = { onSelect(state.emptyFiles.map { it.path }.toSet()) },
+                onClear = onClear,
+                scanning = false,
+                onCancelScan = onCancelScan,
+                onOpenFile = onOpenFile
+            )
+            ClutterPane.JUNK -> FileListScreen(
+                title = "Junk files",
+                subtitle = "${state.junkFiles.size} .tmp, .temp, .log or .bak file(s)",
+                items = state.junkFiles,
+                selected = selected,
+                onToggle = onToggle,
+                onSelectAll = { onSelect(state.junkFiles.map { it.path }.toSet()) },
+                onClear = onClear,
+                scanning = false,
+                onCancelScan = onCancelScan,
+                onOpenFile = onOpenFile
+            )
+            ClutterPane.APKS -> FileListScreen(
+                title = "APK installers",
+                subtitle = "${state.apkFiles.size} leftover .apk file(s) • " +
+                    formatBytes(state.apkFiles.sumOf { it.sizeBytes }),
+                items = state.apkFiles,
+                selected = selected,
+                onToggle = onToggle,
+                onSelectAll = { onSelect(state.apkFiles.map { it.path }.toSet()) },
+                onClear = onClear,
+                scanning = false,
+                onCancelScan = onCancelScan,
+                onOpenFile = onOpenFile
+            )
+            ClutterPane.EMPTY_FOLDERS -> {
+                val folders = state.emptyFolders
+                val chosen = folders.filter { it.path in selectedFolders }
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Empty folders", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "${folders.size} truly empty folder(s). Scan roots, hidden " +
+                                    "folders, .TidyTrash, Android/data and Android/obb are never listed.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    if (chosen.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(onClick = { selectedFolders = emptySet() }) { Text("Clear") }
+                            Button(onClick = { confirmFolders = true }) {
+                                Text("Remove ${chosen.size}")
+                            }
+                        }
+                    }
+                    if (!state.hasScanned) {
+                        Text("Run a scan from Home first.", modifier = Modifier.padding(16.dp))
+                    } else if (folders.isEmpty()) {
+                        Text(
+                            "No empty folders found. Scan again after moving files if a folder is now empty.",
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    } else {
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            items(folders, key = { it.path }) { folder ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            selectedFolders = if (folder.path in selectedFolders) {
+                                                selectedFolders - folder.path
+                                            } else {
+                                                selectedFolders + folder.path
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = folder.path in selectedFolders,
+                                        onCheckedChange = {
+                                            selectedFolders = if (folder.path in selectedFolders) {
+                                                selectedFolders - folder.path
+                                            } else {
+                                                selectedFolders + folder.path
+                                            }
+                                        }
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(folder.name, fontWeight = FontWeight.Medium)
+                                        Text(
+                                            "${folder.rootGroup} • ${folder.path}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                HorizontalDivider()
+                            }
+                        }
+                    }
+                }
+
+                if (confirmFolders) {
+                    AlertDialog(
+                        onDismissRequest = { confirmFolders = false },
+                        title = { Text("Remove empty folders?") },
+                        text = {
+                            Text(
+                                "${chosen.size} folder(s) will be removed only if they are still " +
+                                    "empty when Tidy checks them again. Folders that gained a file " +
+                                    "are left alone. This cannot be undone from Trash."
+                            )
+                        },
+                        confirmButton = {
+                            Button(onClick = {
+                                onRemoveEmptyFolders(chosen)
+                                selectedFolders = emptySet()
+                                confirmFolders = false
+                            }) { Text("Remove empty folders") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmFolders = false }) { Text("Cancel") }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FileRow(
+    item: FileItem,
+    checked: Boolean,
+    onToggle: () -> Unit,
+    onOpen: () -> Unit
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -717,6 +1106,8 @@ private fun FileRow(item: FileItem, checked: Boolean, onToggle: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Checkbox(checked = checked, onCheckedChange = { onToggle() })
+        FileThumbnail(path = item.path, name = item.name, category = item.category)
+        Spacer(Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 item.name,
@@ -738,7 +1129,73 @@ private fun FileRow(item: FileItem, checked: Boolean, onToggle: () -> Unit) {
             )
         }
         Spacer(Modifier.width(8.dp))
-        Text(formatBytes(item.sizeBytes), fontWeight = FontWeight.SemiBold)
+        Column(horizontalAlignment = Alignment.End) {
+            Text(formatBytes(item.sizeBytes), fontWeight = FontWeight.SemiBold)
+            TextButton(onClick = onOpen) { Text("Open") }
+        }
+    }
+}
+
+@Composable
+private fun FileThumbnail(path: String, name: String, category: Category) {
+    val edgePx = with(LocalDensity.current) { 48.dp.roundToPx() }
+    var bitmap by remember(path) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(path, edgePx) {
+        bitmap = if (category == Category.PHOTOS || category == Category.VIDEOS) {
+            ThumbnailLoader.load(path, edgePx.coerceAtLeast(48))
+        } else {
+            null
+        }
+    }
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center
+    ) {
+        val image = bitmap
+        if (image != null) {
+            Image(
+                bitmap = image.asImageBitmap(),
+                contentDescription = name,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+        } else {
+            Text(
+                thumbnailFallback(category),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+private fun thumbnailFallback(category: Category): String = when (category) {
+    Category.PHOTOS -> "IMG"
+    Category.VIDEOS -> "VID"
+    Category.APKS -> "APK"
+    Category.DOCUMENTS -> "DOC"
+    Category.AUDIO -> "AUD"
+    Category.ARCHIVES -> "ZIP"
+    Category.OTHER -> "FILE"
+}
+
+@Composable
+private fun ScanProgressRow(
+    label: String,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CircularProgressIndicator()
+        Spacer(Modifier.width(12.dp))
+        Text(label, modifier = Modifier.weight(1f))
+        OutlinedButton(onClick = onCancel) { Text("Cancel") }
     }
 }
 
@@ -876,7 +1333,8 @@ private fun TrashScreen(
     trashBytes: Long,
     onRestore: (TrashItem) -> Unit,
     onDeleteForever: (TrashItem) -> Unit,
-    onEmptyTrash: () -> Unit
+    onEmptyTrash: () -> Unit,
+    onOpenFile: (String) -> Unit
 ) {
     var confirmDelete by remember { mutableStateOf<TrashItem?>(null) }
     var confirmEmpty by remember { mutableStateOf(false) }
@@ -909,12 +1367,19 @@ private fun TrashScreen(
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
                 items(trash, key = { it.trashPath }) { item ->
+                    val category = categoryForExtension(FilePreview.extensionOf(item.name))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        FileThumbnail(
+                            path = item.trashPath,
+                            name = item.name,
+                            category = category
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 item.name,
@@ -935,8 +1400,11 @@ private fun TrashScreen(
                                 )
                             }
                         }
-                        TextButton(onClick = { onRestore(item) }) { Text("Restore") }
-                        TextButton(onClick = { confirmDelete = item }) { Text("Delete") }
+                        Column(horizontalAlignment = Alignment.End) {
+                            TextButton(onClick = { onOpenFile(item.trashPath) }) { Text("Open") }
+                            TextButton(onClick = { onRestore(item) }) { Text("Restore") }
+                            TextButton(onClick = { confirmDelete = item }) { Text("Delete") }
+                        }
                     }
                     HorizontalDivider()
                 }
