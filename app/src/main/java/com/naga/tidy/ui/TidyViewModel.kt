@@ -13,6 +13,8 @@ import com.naga.tidy.data.Prefs
 import com.naga.tidy.data.Scanner
 import com.naga.tidy.data.TrashItem
 import com.naga.tidy.data.TrashManager
+import com.naga.tidy.data.formatBytes
+import com.naga.tidy.data.reclaimableTrashBytes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -59,6 +61,8 @@ data class TidyUiState(
     val downloads: List<FileItem>
         get() = files.filter { it.rootGroup == "Download" }
             .sortedByDescending { it.sizeBytes }
+
+    val trashBytes: Long get() = reclaimableTrashBytes(trash)
 }
 
 class TidyViewModel(application: Application) : AndroidViewModel(application) {
@@ -132,6 +136,16 @@ class TidyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshDeviceSpace() {
+        viewModelScope.launch {
+            val (used, total) = withContext(Dispatchers.IO) { Scanner.deviceSpace() }
+            _state.value = _state.value.copy(
+                deviceUsedBytes = used,
+                deviceTotalBytes = total
+            )
+        }
+    }
+
     /** Moves the given files to trash (never deletes outright). */
     fun moveToTrash(items: List<FileItem>) {
         viewModelScope.launch {
@@ -139,6 +153,7 @@ class TidyViewModel(application: Application) : AndroidViewModel(application) {
                 items.filter { TrashManager.moveToTrash(it) }.map { it.path }.toSet()
             }
             val trash = withContext(Dispatchers.IO) { TrashManager.listTrash() }
+            val held = items.filter { it.path in movedPaths }.sumOf { it.sizeBytes }
             _state.value = _state.value.copy(
                 files = _state.value.files.filter { it.path !in movedPaths },
                 duplicates = _state.value.duplicates
@@ -151,7 +166,8 @@ class TidyViewModel(application: Application) : AndroidViewModel(application) {
                     "Couldn't move those files. They may already be gone."
                 } else {
                     "Moved ${movedPaths.size} file(s) to trash. " +
-                        "They'll be kept for 30 days in case you change your mind."
+                        "${formatBytes(held)} is still held there for 30 days — " +
+                        "space is freed only when trash is emptied or expires."
                 }
             )
         }
@@ -174,9 +190,31 @@ class TidyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { TrashManager.deleteForever(item) }
             val trash = withContext(Dispatchers.IO) { TrashManager.listTrash() }
+            val (used, total) = withContext(Dispatchers.IO) { Scanner.deviceSpace() }
             _state.value = _state.value.copy(
                 trash = trash,
-                message = "Permanently deleted ${item.name}."
+                deviceUsedBytes = used,
+                deviceTotalBytes = total,
+                message = "Permanently deleted ${item.name} and reclaimed ${formatBytes(item.sizeBytes)}."
+            )
+        }
+    }
+
+    fun emptyTrash() {
+        viewModelScope.launch {
+            val before = _state.value.trashBytes
+            val freed = withContext(Dispatchers.IO) { TrashManager.emptyTrash() }
+            val trash = withContext(Dispatchers.IO) { TrashManager.listTrash() }
+            val (used, total) = withContext(Dispatchers.IO) { Scanner.deviceSpace() }
+            _state.value = _state.value.copy(
+                trash = trash,
+                deviceUsedBytes = used,
+                deviceTotalBytes = total,
+                message = if (freed > 0 || before > 0) {
+                    "Emptied trash and reclaimed ${formatBytes(freed)}."
+                } else {
+                    "Trash was already empty."
+                }
             )
         }
     }

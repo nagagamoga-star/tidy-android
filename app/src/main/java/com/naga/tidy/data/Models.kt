@@ -50,6 +50,8 @@ data class TrashItem(
         }
 }
 
+fun reclaimableTrashBytes(items: List<TrashItem>): Long = items.sumOf { it.sizeBytes }
+
 data class AppStorage(
     val label: String,
     val packageName: String,

@@ -8,7 +8,9 @@ import android.provider.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,6 +29,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -35,6 +39,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -48,10 +53,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.naga.tidy.data.AppStats
 import com.naga.tidy.data.AppStorage
-import com.naga.tidy.data.Category
 import com.naga.tidy.data.FileItem
 import com.naga.tidy.data.TrashItem
 import com.naga.tidy.data.formatBytes
@@ -60,31 +67,45 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private enum class Tab(val label: String) {
-    HOME("Home"),
+private enum class Dest(val label: String, val mark: String) {
+    HOME("Home", "⌂"),
+    FILES("Files", "☰"),
+    APPS("Apps", "▦"),
+    TRASH("Trash", "⌫"),
+    SETTINGS("Settings", "⚙")
+}
+
+private enum class FilesPane(val label: String) {
     LARGEST("Largest"),
-    OLD("Old files"),
+    OLD("Old"),
     DOWNLOADS("Downloads"),
-    DUPLICATES("Duplicates"),
-    APPS("Apps"),
-    TRASH("Trash"),
-    SETTINGS("Settings")
+    DUPLICATES("Duplicates")
 }
 
 @Composable
 fun TidyApp(viewModel: TidyViewModel = viewModel()) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
-    var tab by remember { mutableStateOf(Tab.HOME) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var dest by remember { mutableStateOf(Dest.HOME) }
+    var filesPane by remember { mutableStateOf(FilesPane.LARGEST) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showCleanConfirm by remember { mutableStateOf(false) }
     var permissionTick by remember { mutableIntStateOf(0) }
     val snackbar = remember { SnackbarHostState() }
 
-    val hasAllFiles = remember(permissionTick, tab) {
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) permissionTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val hasAllFiles = remember(permissionTick, dest) {
         Environment.isExternalStorageManager()
     }
-    val hasUsage = remember(permissionTick, tab) { AppStats.hasUsageAccess(context) }
+    val hasUsage = remember(permissionTick, dest) { AppStats.hasUsageAccess(context) }
 
     LaunchedEffect(state.message) {
         state.message?.let {
@@ -93,21 +114,38 @@ fun TidyApp(viewModel: TidyViewModel = viewModel()) {
         }
     }
 
-    // First scan as soon as permission is available.
     LaunchedEffect(hasAllFiles) {
-        if (hasAllFiles && !state.hasScanned && !state.scanning) viewModel.scan()
+        if (hasAllFiles) {
+            viewModel.refreshTrash()
+            viewModel.refreshDeviceSpace()
+            if (!state.hasScanned && !state.scanning) viewModel.scan()
+        }
     }
-    LaunchedEffect(tab) {
+    LaunchedEffect(dest, filesPane) {
         selected = emptySet()
-        if (tab == Tab.APPS && hasUsage) viewModel.loadApps()
-        if (tab == Tab.TRASH) viewModel.refreshTrash()
+        if (dest == Dest.APPS && hasUsage) viewModel.loadApps()
+        if (dest == Dest.TRASH || dest == Dest.HOME) viewModel.refreshTrash()
     }
 
     val selectedItems = remember(selected, state.files) {
         state.files.filter { it.path in selected }
     }
 
-    Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        bottomBar = {
+            NavigationBar {
+                Dest.entries.forEach { item ->
+                    NavigationBarItem(
+                        selected = dest == item,
+                        onClick = { dest = item },
+                        icon = { Text(item.mark) },
+                        label = { Text(item.label) }
+                    )
+                }
+            }
+        }
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -117,130 +155,80 @@ fun TidyApp(viewModel: TidyViewModel = viewModel()) {
                 "Tidy",
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(start = 16.dp, top = 16.dp)
+                modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp)
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Tab.entries.forEach { t ->
-                    if (t == tab) {
-                        Button(onClick = { tab = t }) { Text(t.label) }
-                    } else {
-                        OutlinedButton(onClick = { tab = t }) { Text(t.label) }
-                    }
-                }
-            }
+            Text(
+                "Find space. Move files to trash. Empty trash when you want the space back.",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            )
 
-            if (!hasAllFiles && tab != Tab.APPS && tab != Tab.SETTINGS) {
-                PermissionCard(
-                    title = "Tidy needs access to your files",
-                    body = "To find big and old files, Tidy needs \"All files access\". " +
-                        "Tap below, turn it on for Tidy, then come back. " +
-                        "Tidy works fully offline and never deletes anything without you.",
-                    buttonText = "Open settings",
-                    onClick = { openAllFilesSettings(context) },
-                    secondaryText = "I've turned it on",
-                    onSecondary = { permissionTick++ }
-                )
-            } else {
-                when (tab) {
-                    Tab.HOME -> HomeScreen(state, onScan = { viewModel.scan() })
-                    Tab.LARGEST -> FileListScreen(
-                        title = "Largest files",
-                        subtitle = "Top ${state.largest.size} by size",
-                        items = state.largest,
-                        selected = selected,
-                        onToggle = { path ->
-                            selected = if (path in selected) selected - path else selected + path
-                        },
-                        onSelectAll = { selected = state.largest.map { it.path }.toSet() },
-                        onClear = { selected = emptySet() },
-                        scanning = state.scanning
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                if (!hasAllFiles && dest != Dest.APPS && dest != Dest.SETTINGS) {
+                    PermissionCard(
+                        title = "Tidy needs access to your files",
+                        body = "To find big and old files, Tidy needs \"All files access\". " +
+                            "Tap below, turn it on for Tidy, then come back. " +
+                            "Tidy works fully offline and never deletes anything without you.",
+                        buttonText = "Open settings",
+                        onClick = { openAllFilesSettings(context) },
+                        secondaryText = "I've turned it on",
+                        onSecondary = { permissionTick++ }
                     )
-                    Tab.OLD -> Column {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(30, 90, 180).forEach { days ->
-                                if (state.oldDays == days) {
-                                    Button(onClick = { viewModel.setOldDays(days) }) {
-                                        Text("$days+ days")
-                                    }
-                                } else {
-                                    OutlinedButton(onClick = { viewModel.setOldDays(days) }) {
-                                        Text("$days+ days")
-                                    }
-                                }
-                            }
-                        }
-                        FileListScreen(
-                            title = "Not touched in ${state.oldDays}+ days",
-                            subtitle = "${state.oldFiles.size} files, " +
-                                formatBytes(state.oldFiles.sumOf { it.sizeBytes }),
-                            items = state.oldFiles,
+                } else {
+                    when (dest) {
+                        Dest.HOME -> HomeScreen(
+                            state = state,
+                            onScan = { viewModel.scan() },
+                            onOpenFiles = { pane ->
+                                filesPane = pane
+                                dest = Dest.FILES
+                            },
+                            onOpenTrash = { dest = Dest.TRASH },
+                            onOpenApps = { dest = Dest.APPS }
+                        )
+                        Dest.FILES -> FilesScreen(
+                            state = state,
+                            pane = filesPane,
+                            onPane = { filesPane = it },
                             selected = selected,
                             onToggle = { path ->
-                                selected =
-                                    if (path in selected) selected - path else selected + path
+                                selected = if (path in selected) selected - path else selected + path
                             },
-                            onSelectAll = { selected = state.oldFiles.map { it.path }.toSet() },
+                            onSelect = { selected = it },
                             onClear = { selected = emptySet() },
-                            scanning = state.scanning
+                            onFindDuplicates = { viewModel.findDuplicates() },
+                            onOldDays = { viewModel.setOldDays(it) }
+                        )
+                        Dest.APPS -> AppsScreen(
+                            state = state,
+                            hasUsage = hasUsage,
+                            onGrant = { openUsageAccessSettings(context) },
+                            onGrantedCheck = { permissionTick++ },
+                            onOpenApp = { pkg -> openAppStorageSettings(context, pkg) }
+                        )
+                        Dest.TRASH -> TrashScreen(
+                            trash = state.trash,
+                            trashBytes = state.trashBytes,
+                            onRestore = { viewModel.restore(it) },
+                            onDeleteForever = { viewModel.deleteForever(it) },
+                            onEmptyTrash = { viewModel.emptyTrash() }
+                        )
+                        Dest.SETTINGS -> SettingsScreen(
+                            state = state,
+                            hasAllFiles = hasAllFiles,
+                            hasUsage = hasUsage,
+                            onReminderChange = { enabled ->
+                                viewModel.setReminderEnabled(enabled)
+                                if (enabled) ReminderWorker.schedule(context)
+                                else ReminderWorker.cancel(context)
+                            },
+                            onOldDays = { viewModel.setOldDays(it) },
+                            onAllFiles = { openAllFilesSettings(context) },
+                            onUsage = { openUsageAccessSettings(context) },
+                            onRecheck = { permissionTick++ }
                         )
                     }
-                    Tab.DOWNLOADS -> DownloadsScreen(
-                        items = state.downloads,
-                        selected = selected,
-                        onToggle = { path ->
-                            selected = if (path in selected) selected - path else selected + path
-                        },
-                        scanning = state.scanning
-                    )
-                    Tab.DUPLICATES -> DuplicatesScreen(
-                        state = state,
-                        selected = selected,
-                        onToggle = { path ->
-                            selected = if (path in selected) selected - path else selected + path
-                        },
-                        onSelectExtras = {
-                            selected = state.duplicates
-                                .flatMap { it.files.drop(1) }
-                                .map { it.path }
-                                .toSet()
-                        },
-                        onFind = { viewModel.findDuplicates() }
-                    )
-                    Tab.APPS -> AppsScreen(
-                        state = state,
-                        hasUsage = hasUsage,
-                        onGrant = { openUsageAccessSettings(context) },
-                        onGrantedCheck = { permissionTick++ },
-                        onOpenApp = { pkg -> openAppStorageSettings(context, pkg) }
-                    )
-                    Tab.TRASH -> TrashScreen(
-                        trash = state.trash,
-                        onRestore = { viewModel.restore(it) },
-                        onDeleteForever = { viewModel.deleteForever(it) }
-                    )
-                    Tab.SETTINGS -> SettingsScreen(
-                        state = state,
-                        hasAllFiles = hasAllFiles,
-                        hasUsage = hasUsage,
-                        onReminderChange = { enabled ->
-                            viewModel.setReminderEnabled(enabled)
-                            if (enabled) ReminderWorker.schedule(context)
-                            else ReminderWorker.cancel(context)
-                        },
-                        onOldDays = { viewModel.setOldDays(it) },
-                        onAllFiles = { openAllFilesSettings(context) },
-                        onUsage = { openUsageAccessSettings(context) },
-                        onRecheck = { permissionTick++ }
-                    )
                 }
             }
 
@@ -250,19 +238,26 @@ fun TidyApp(viewModel: TidyViewModel = viewModel()) {
                         .fillMaxWidth()
                         .padding(12.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
                         Text(
                             "${selectedItems.size} selected • " +
                                 formatBytes(selectedItems.sumOf { it.sizeBytes }),
-                            modifier = Modifier.weight(1f),
                             fontWeight = FontWeight.SemiBold
                         )
-                        TextButton(onClick = { selected = emptySet() }) { Text("Clear") }
-                        Button(onClick = { showCleanConfirm = true }) {
-                            Text("Move to trash")
+                        Text(
+                            "Moving to trash holds these files for 30 days. " +
+                                "Space is not freed until trash is emptied.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(onClick = { selected = emptySet() }) { Text("Clear") }
+                            Button(onClick = { showCleanConfirm = true }) {
+                                Text("Move to trash")
+                            }
                         }
                     }
                 }
@@ -279,8 +274,8 @@ fun TidyApp(viewModel: TidyViewModel = viewModel()) {
                     "${selectedItems.size} file(s), " +
                         "${formatBytes(selectedItems.sumOf { it.sizeBytes })} total, " +
                         "will move to Tidy's trash and be kept for 30 days. " +
-                        "You can restore them any time from the Trash tab. " +
-                        "Nothing is permanently deleted yet."
+                        "You can restore them from the Trash tab. " +
+                        "This does not free space yet — empty trash when you want the space back."
                 )
             },
             confirmButton = {
@@ -300,10 +295,16 @@ fun TidyApp(viewModel: TidyViewModel = viewModel()) {
 // ---------------------------------------------------------------- Home
 
 @Composable
-private fun HomeScreen(state: TidyUiState, onScan: () -> Unit) {
+private fun HomeScreen(
+    state: TidyUiState,
+    onScan: () -> Unit,
+    onOpenFiles: (FilesPane) -> Unit,
+    onOpenTrash: () -> Unit,
+    onOpenApps: () -> Unit
+) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -343,6 +344,50 @@ private fun HomeScreen(state: TidyUiState, onScan: () -> Unit) {
             }
         }
 
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenTrash() }
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text("Trash", fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    if (state.trash.isEmpty()) {
+                        Text(
+                            "Trash is empty. Cleaning moves files here for 30 days " +
+                                "instead of deleting them.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else {
+                        Text(
+                            "${formatBytes(state.trashBytes)} reclaimable • " +
+                                "${state.trash.size} file(s) held for 30 days"
+                        )
+                        Text(
+                            "This space is not free yet. Open Trash to restore files " +
+                                "or empty trash now.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Text("Tidy up", fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onOpenFiles(FilesPane.LARGEST) }) { Text("Largest") }
+                OutlinedButton(onClick = { onOpenFiles(FilesPane.OLD) }) { Text("Old files") }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onOpenFiles(FilesPane.DUPLICATES) }) { Text("Duplicates") }
+                OutlinedButton(onClick = onOpenApps) { Text("Apps") }
+            }
+        }
+
         if (state.hasScanned) {
             item {
                 Text(
@@ -368,19 +413,109 @@ private fun HomeScreen(state: TidyUiState, onScan: () -> Unit) {
                     }
                 }
             }
-            item {
-                val trashBytes = state.trash.sumOf { it.sizeBytes }
-                Text(
-                    "In trash: ${state.trash.size} file(s), ${formatBytes(trashBytes)} " +
-                        "(kept 30 days, then removed automatically).",
-                    style = MaterialTheme.typography.bodyMedium
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Files
+
+@Composable
+private fun FilesScreen(
+    state: TidyUiState,
+    pane: FilesPane,
+    onPane: (FilesPane) -> Unit,
+    selected: Set<String>,
+    onToggle: (String) -> Unit,
+    onSelect: (Set<String>) -> Unit,
+    onClear: () -> Unit,
+    onFindDuplicates: () -> Unit,
+    onOldDays: (Int) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilesPane.entries.forEach { item ->
+                if (item == pane) {
+                    Button(onClick = { onPane(item) }) { Text(item.label) }
+                } else {
+                    OutlinedButton(onClick = { onPane(item) }) { Text(item.label) }
+                }
+            }
+        }
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when (pane) {
+                FilesPane.LARGEST -> FileListScreen(
+                    title = "Largest files",
+                    subtitle = "Top ${state.largest.size} by size",
+                    items = state.largest,
+                    selected = selected,
+                    onToggle = onToggle,
+                    onSelectAll = { onSelect(state.largest.map { it.path }.toSet()) },
+                    onClear = onClear,
+                    scanning = state.scanning
+                )
+                FilesPane.OLD -> Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(30, 90, 180).forEach { days ->
+                            if (state.oldDays == days) {
+                                Button(onClick = { onOldDays(days) }) {
+                                    Text("$days+ days")
+                                }
+                            } else {
+                                OutlinedButton(onClick = { onOldDays(days) }) {
+                                    Text("$days+ days")
+                                }
+                            }
+                        }
+                    }
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        FileListScreen(
+                            title = "Not touched in ${state.oldDays}+ days",
+                            subtitle = "${state.oldFiles.size} files, " +
+                                formatBytes(state.oldFiles.sumOf { it.sizeBytes }),
+                            items = state.oldFiles,
+                            selected = selected,
+                            onToggle = onToggle,
+                            onSelectAll = { onSelect(state.oldFiles.map { it.path }.toSet()) },
+                            onClear = onClear,
+                            scanning = state.scanning
+                        )
+                    }
+                }
+                FilesPane.DOWNLOADS -> DownloadsScreen(
+                    items = state.downloads,
+                    selected = selected,
+                    onToggle = onToggle,
+                    onSelectAll = { onSelect(state.downloads.map { it.path }.toSet()) },
+                    onClear = onClear,
+                    scanning = state.scanning
+                )
+                FilesPane.DUPLICATES -> DuplicatesScreen(
+                    state = state,
+                    selected = selected,
+                    onToggle = onToggle,
+                    onSelectExtras = {
+                        onSelect(
+                            state.duplicates
+                                .flatMap { it.files.drop(1) }
+                                .map { it.path }
+                                .toSet()
+                        )
+                    },
+                    onFind = onFindDuplicates
                 )
             }
         }
     }
 }
-
-// ---------------------------------------------------------------- File lists
 
 @Composable
 private fun FileListScreen(
@@ -439,6 +574,8 @@ private fun DownloadsScreen(
     items: List<FileItem>,
     selected: Set<String>,
     onToggle: (String) -> Unit,
+    onSelectAll: () -> Unit,
+    onClear: () -> Unit,
     scanning: Boolean
 ) {
     val grouped = remember(items) {
@@ -447,16 +584,20 @@ private fun DownloadsScreen(
             .sortedByDescending { entry -> entry.value.sumOf { it.sizeBytes } }
     }
     Column(modifier = Modifier.fillMaxSize()) {
-        Text(
-            "Downloads by type",
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 16.dp)
-        )
-        Text(
-            "${items.size} files • ${formatBytes(items.sumOf { it.sizeBytes })}",
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(horizontal = 16.dp)
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Downloads by type", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "${items.size} files • ${formatBytes(items.sumOf { it.sizeBytes })}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            TextButton(onClick = onSelectAll) { Text("Select all") }
+            TextButton(onClick = onClear) { Text("Clear") }
+        }
         if (scanning) {
             Row(
                 modifier = Modifier.padding(16.dp),
@@ -515,7 +656,8 @@ private fun DuplicatesScreen(
                             "${state.duplicates.size} groups • " +
                                 formatBytes(state.duplicates.sumOf { it.wastedBytes }) +
                                 " recoverable"
-                        else -> "Same size and same content. The first copy in each group is kept."
+                        else -> "Same size and same content. Files over 50 MB are fully verified " +
+                            "before they are listed. The first copy in each group is kept."
                     },
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -630,7 +772,7 @@ private fun AppsScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
@@ -653,9 +795,24 @@ private fun AppsScreen(
         }
         if (codm != null) {
             item { CodmCard(codm, onOpen = { onOpenApp(codm.packageName) }) }
+        } else if (!state.appsLoading && state.apps.isNotEmpty()) {
+            item {
+                Text(
+                    "Call of Duty: Mobile is not installed, or Android has not made it visible yet.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
         }
         items(others, key = { it.packageName }) { app ->
             AppRow(app, onClick = { onOpenApp(app.packageName) })
+        }
+        if (!state.appsLoading && state.apps.isEmpty()) {
+            item {
+                Text(
+                    "No apps to show yet. If usage access is on, try leaving and returning to this screen.",
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
         }
     }
 }
@@ -716,10 +873,13 @@ private fun AppRow(app: AppStorage, onClick: () -> Unit) {
 @Composable
 private fun TrashScreen(
     trash: List<TrashItem>,
+    trashBytes: Long,
     onRestore: (TrashItem) -> Unit,
-    onDeleteForever: (TrashItem) -> Unit
+    onDeleteForever: (TrashItem) -> Unit,
+    onEmptyTrash: () -> Unit
 ) {
     var confirmDelete by remember { mutableStateOf<TrashItem?>(null) }
+    var confirmEmpty by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
@@ -728,12 +888,22 @@ private fun TrashScreen(
             modifier = Modifier.padding(horizontal = 16.dp)
         )
         Text(
-            "${trash.size} file(s) • ${formatBytes(trash.sumOf { it.sizeBytes })}. " +
-                "Files are kept 30 days, then removed automatically.",
+            "${trash.size} file(s) • ${formatBytes(trashBytes)} reclaimable. " +
+                "Files stay here for 30 days so you can restore them. " +
+                "Space is freed only when trash is emptied or a file expires.",
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(horizontal = 16.dp)
         )
         Spacer(Modifier.height(8.dp))
+        if (trash.isNotEmpty()) {
+            Button(
+                onClick = { confirmEmpty = true },
+                modifier = Modifier.padding(horizontal = 16.dp)
+            ) {
+                Text("Empty trash now")
+            }
+            Spacer(Modifier.height(8.dp))
+        }
         if (trash.isEmpty()) {
             Text("Trash is empty.", modifier = Modifier.padding(16.dp))
         } else {
@@ -781,7 +951,7 @@ private fun TrashScreen(
             text = {
                 Text(
                     "\"${item.name}\" (${formatBytes(item.sizeBytes)}) will be permanently " +
-                        "deleted. This can't be undone."
+                        "deleted and that space will be reclaimed. This can't be undone."
                 )
             },
             confirmButton = {
@@ -792,6 +962,28 @@ private fun TrashScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmDelete = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (confirmEmpty) {
+        AlertDialog(
+            onDismissRequest = { confirmEmpty = false },
+            title = { Text("Empty trash now?") },
+            text = {
+                Text(
+                    "${trash.size} file(s), ${formatBytes(trashBytes)}, will be permanently " +
+                        "deleted and that space will be reclaimed. This can't be undone."
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onEmptyTrash()
+                    confirmEmpty = false
+                }) { Text("Empty trash now") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmEmpty = false }) { Text("Cancel") }
             }
         )
     }
@@ -812,7 +1004,7 @@ private fun SettingsScreen(
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
@@ -874,7 +1066,8 @@ private fun SettingsScreen(
             Spacer(Modifier.height(4.dp))
             Text(
                 "Tidy is fully offline — it has no internet permission and sends " +
-                    "nothing anywhere. Cleaned files go to trash for 30 days first. " +
+                    "nothing anywhere. Cleaned files go to trash for 30 days first, " +
+                    "and space is reclaimed only when trash is emptied or expires. " +
                     "Android blocks all apps from reading Android/data and Android/obb, " +
                     "so game files (like CODM maps) can only be managed inside the " +
                     "game or from its system storage page.",

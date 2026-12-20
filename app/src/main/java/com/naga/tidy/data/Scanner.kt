@@ -3,8 +3,6 @@ package com.naga.tidy.data
 import android.os.Environment
 import android.os.StatFs
 import java.io.File
-import java.io.FileInputStream
-import java.security.MessageDigest
 
 /**
  * Walks shared storage. Requires all-files access; without it most roots
@@ -114,66 +112,10 @@ object Scanner {
     }
 
     /**
-     * Finds duplicate groups among [files]. Only same-size files are hashed.
-     * Files up to 50 MB are hashed in full; larger files hash the first and
-     * last 1 MB plus the size, which is fast and effectively collision-free
-     * for this purpose. Capped to keep a huge library responsive.
+     * Finds duplicate groups among [files]. Delegates to [DuplicateFinder],
+     * which fully hashes files up to 50 MB and verifies larger files with a
+     * full hash after a first/middle/last sample fingerprint.
      */
-    fun findDuplicates(files: List<FileItem>, maxCandidates: Int = 4000): List<DuplicateGroup> {
-        val bySize = files
-            .filter { it.sizeBytes > 0 }
-            .groupBy { it.sizeBytes }
-            .filterValues { it.size > 1 }
-        val candidates = bySize.values.flatten().take(maxCandidates)
-        val byHash = HashMap<String, MutableList<FileItem>>()
-        for (item in candidates) {
-            val hash = hashFile(File(item.path), item.sizeBytes) ?: continue
-            byHash.getOrPut(hash) { mutableListOf() }.add(item)
-        }
-        return byHash.entries
-            .filter { it.value.size > 1 }
-            .map { (hash, items) ->
-                DuplicateGroup(hash, items.first().sizeBytes, items.sortedBy { it.path })
-            }
-            .sortedByDescending { it.wastedBytes }
-    }
-
-    private fun hashFile(file: File, size: Long): String? {
-        return try {
-            val digest = MessageDigest.getInstance("MD5")
-            digest.update(size.toString().toByteArray())
-            FileInputStream(file).use { input ->
-                val buffer = ByteArray(64 * 1024)
-                if (size <= 50L * 1024 * 1024) {
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        digest.update(buffer, 0, read)
-                    }
-                } else {
-                    // First 1 MB.
-                    var remaining = 1024 * 1024
-                    while (remaining > 0) {
-                        val read = input.read(buffer, 0, minOf(buffer.size, remaining))
-                        if (read <= 0) break
-                        digest.update(buffer, 0, read)
-                        remaining -= read
-                    }
-                    // Last 1 MB.
-                    val skip = size - 1024L * 1024 - (1024L * 1024 - remaining)
-                    if (skip > 0) input.skip(skip)
-                    remaining = 1024 * 1024
-                    while (remaining > 0) {
-                        val read = input.read(buffer, 0, minOf(buffer.size, remaining))
-                        if (read <= 0) break
-                        digest.update(buffer, 0, read)
-                        remaining -= read
-                    }
-                }
-            }
-            digest.digest().joinToString("") { "%02x".format(it) }
-        } catch (e: Exception) {
-            null
-        }
-    }
+    fun findDuplicates(files: List<FileItem>, maxCandidates: Int = 4000): List<DuplicateGroup> =
+        DuplicateFinder.findDuplicates(files, maxCandidates)
 }

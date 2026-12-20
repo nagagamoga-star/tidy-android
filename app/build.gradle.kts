@@ -4,25 +4,54 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val ciStorePath = System.getenv("SIGNING_KEYSTORE_PATH")
+val ciStorePassword = System.getenv("SIGNING_KEYSTORE_PASSWORD")
+val ciKeyAlias = System.getenv("SIGNING_KEY_ALIAS")
+val ciKeyPassword = System.getenv("SIGNING_KEY_PASSWORD")
+val hasCiSigning = !ciStorePath.isNullOrBlank() &&
+    !ciStorePassword.isNullOrBlank() &&
+    !ciKeyAlias.isNullOrBlank() &&
+    !ciKeyPassword.isNullOrBlank() &&
+    file(ciStorePath).isFile
+
 android {
     namespace = "com.naga.tidy"
     compileSdk = 35
 
     defaultConfig {
         applicationId = "com.naga.tidy"
-        minSdk = 29
+        minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
+    }
+
+    signingConfigs {
+        if (hasCiSigning) {
+            create("ci") {
+                storeFile = file(ciStorePath!!)
+                storePassword = ciStorePassword
+                keyAlias = ciKeyAlias
+                keyPassword = ciKeyPassword
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            if (hasCiSigning) {
+                signingConfig = signingConfigs.getByName("ci")
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasCiSigning) {
+                signingConfig = signingConfigs.getByName("ci")
+            }
         }
     }
 
@@ -52,5 +81,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.4")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.4")
     implementation("androidx.work:work-runtime-ktx:2.9.0")
+    testImplementation("junit:junit:4.13.2")
 }
