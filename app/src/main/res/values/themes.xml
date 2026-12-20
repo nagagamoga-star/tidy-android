@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Compose handles colours; this just gives a sensible window background. -->
+    <!-- Compose handles colours; this only avoids a white flash before the first frame. -->
     <style name="Theme.Tidy" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@android:color/background_light</item>
+        <item name="android:windowBackground">@color/tidy_window_bg</item>
     </style>
 </resources>
