@@ -31,50 +31,19 @@ object Scanner {
 
     /**
      * Recursive scan. [onProgress] is called with the running file count.
+     * [isActive] is checked throughout the walk so a Cancel tap stops promptly.
      * Runs on whatever thread calls it — call from Dispatchers.IO.
      */
-    fun scan(onProgress: (Int) -> Unit = {}): List<FileItem> {
-        val out = ArrayList<FileItem>(4096)
-        val trashDir = TrashManager.trashDir()
-        for ((root, group) in roots()) {
-            if (!root.isDirectory) continue
-            val stack = ArrayDeque<File>()
-            stack.add(root)
-            while (stack.isNotEmpty()) {
-                val dir = stack.removeLast()
-                val children = try {
-                    dir.listFiles()
-                } catch (e: SecurityException) {
-                    null
-                } ?: continue
-                for (child in children) {
-                    if (child.isDirectory) {
-                        // Never enter Tidy's own trash or hidden system folders.
-                        if (child == trashDir) continue
-                        if (child.name == ".TidyTrash") continue
-                        stack.add(child)
-                    } else if (child.isFile) {
-                        val size = child.length()
-                        if (size <= 0L) continue
-                        out.add(
-                            FileItem(
-                                path = child.absolutePath,
-                                name = child.name,
-                                sizeBytes = size,
-                                lastModifiedMs = child.lastModified(),
-                                category = categoryForExtension(
-                                    child.name.substringAfterLast('.', "")
-                                ),
-                                rootGroup = group
-                            )
-                        )
-                        if (out.size % 500 == 0) onProgress(out.size)
-                    }
-                }
-            }
-        }
-        onProgress(out.size)
-        return out
+    fun scan(
+        onProgress: (Int) -> Unit = {},
+        isActive: () -> Boolean = { true }
+    ): ScanResult {
+        return StorageWalker.walk(
+            roots = roots(),
+            trashDir = TrashManager.trashDir(),
+            isActive = isActive,
+            onProgress = onProgress
+        )
     }
 
     /** Lightweight scan used by the weekly reminder: old files in Downloads only. */
@@ -96,8 +65,12 @@ object Scanner {
                 null
             } ?: continue
             for (c in children) {
-                if (c.isDirectory) stack.add(c)
-                else if (c.isFile && c.lastModified() < cutoff) total += c.length()
+                if (c.isDirectory) {
+                    if (ProtectedPaths.isProtected(c)) continue
+                    stack.add(c)
+                } else if (c.isFile && c.lastModified() < cutoff) {
+                    total += c.length()
+                }
             }
         }
         return total
@@ -116,6 +89,10 @@ object Scanner {
      * which fully hashes files up to 50 MB and verifies larger files with a
      * full hash after a first/middle/last sample fingerprint.
      */
-    fun findDuplicates(files: List<FileItem>, maxCandidates: Int = 4000): List<DuplicateGroup> =
-        DuplicateFinder.findDuplicates(files, maxCandidates)
+    fun findDuplicates(
+        files: List<FileItem>,
+        maxCandidates: Int = 4000,
+        isActive: () -> Boolean = { true }
+    ): List<DuplicateGroup> =
+        DuplicateFinder.findDuplicates(files, maxCandidates, isActive = isActive)
 }

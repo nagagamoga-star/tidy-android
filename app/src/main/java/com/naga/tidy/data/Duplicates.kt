@@ -23,8 +23,10 @@ object DuplicateFinder {
         files: List<FileItem>,
         maxCandidates: Int = 4000,
         largeFileBytes: Long = LARGE_FILE_BYTES,
-        sampleBytes: Int = SAMPLE_BYTES
+        sampleBytes: Int = SAMPLE_BYTES,
+        isActive: () -> Boolean = { true }
     ): List<DuplicateGroup> {
+        Cancellation.check(isActive)
         val bySize = files
             .filter { it.sizeBytes > 0 }
             .groupBy { it.sizeBytes }
@@ -32,30 +34,39 @@ object DuplicateFinder {
 
         val candidates = ArrayList<FileItem>()
         for (group in bySize.values) {
+            Cancellation.check(isActive)
             if (candidates.size >= maxCandidates) break
             candidates.addAll(group)
         }
 
         val byQuickHash = HashMap<String, MutableList<FileItem>>()
         for (item in candidates) {
+            Cancellation.check(isActive)
             val hash = fingerprint(
                 File(item.path),
                 item.sizeBytes,
                 largeFileBytes,
-                sampleBytes
+                sampleBytes,
+                isActive
             ) ?: continue
             byQuickHash.getOrPut(hash) { mutableListOf() }.add(item)
         }
 
         val verified = ArrayList<DuplicateGroup>()
         for ((_, items) in byQuickHash) {
+            Cancellation.check(isActive)
             if (items.size < 2) continue
             val size = items.first().sizeBytes
             if (size <= largeFileBytes) {
                 verified.add(
                     DuplicateGroup(
-                        hash = fingerprint(File(items.first().path), size, largeFileBytes, sampleBytes)
-                            ?: continue,
+                        hash = fingerprint(
+                            File(items.first().path),
+                            size,
+                            largeFileBytes,
+                            sampleBytes,
+                            isActive
+                        ) ?: continue,
                         sizeBytes = size,
                         files = items.sortedBy { it.path }
                     )
@@ -65,7 +76,8 @@ object DuplicateFinder {
                 // before anything is offered for one-tap clean-up.
                 val byFull = HashMap<String, MutableList<FileItem>>()
                 for (item in items) {
-                    val full = fullHash(File(item.path)) ?: continue
+                    Cancellation.check(isActive)
+                    val full = fullHash(File(item.path), isActive) ?: continue
                     byFull.getOrPut(full) { mutableListOf() }.add(item)
                 }
                 for ((full, matched) in byFull) {
@@ -85,23 +97,31 @@ object DuplicateFinder {
         file: File,
         size: Long,
         largeFileBytes: Long = LARGE_FILE_BYTES,
-        sampleBytes: Int = SAMPLE_BYTES
+        sampleBytes: Int = SAMPLE_BYTES,
+        isActive: () -> Boolean = { true }
     ): String? {
-        return if (size <= largeFileBytes) fullHash(file) else sampleHash(file, size, sampleBytes)
+        return if (size <= largeFileBytes) {
+            fullHash(file, isActive)
+        } else {
+            sampleHash(file, size, sampleBytes, isActive)
+        }
     }
 
-    internal fun fullHash(file: File): String? {
+    internal fun fullHash(file: File, isActive: () -> Boolean = { true }): String? {
         return try {
             val digest = MessageDigest.getInstance("SHA-256")
             FileInputStream(file).use { input ->
                 val buffer = ByteArray(64 * 1024)
                 while (true) {
+                    Cancellation.check(isActive)
                     val read = input.read(buffer)
                     if (read <= 0) break
                     digest.update(buffer, 0, read)
                 }
             }
             digest.digest().toHex()
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
         } catch (e: Exception) {
             null
         }
@@ -111,19 +131,26 @@ object DuplicateFinder {
      * Fast fingerprint for files larger than the full-hash threshold:
      * size plus the first, middle, and last [sampleBytes].
      */
-    internal fun sampleHash(file: File, size: Long, sampleBytes: Int = SAMPLE_BYTES): String? {
+    internal fun sampleHash(
+        file: File,
+        size: Long,
+        sampleBytes: Int = SAMPLE_BYTES,
+        isActive: () -> Boolean = { true }
+    ): String? {
         return try {
             val digest = MessageDigest.getInstance("SHA-256")
             digest.update(size.toString().toByteArray())
             RandomAccessFile(file, "r").use { raf ->
                 val window = sampleBytes.toLong().coerceAtMost(size).toInt()
-                readWindow(raf, digest, 0L, window)
+                readWindow(raf, digest, 0L, window, isActive)
                 val middle = ((size - window) / 2).coerceAtLeast(0L)
-                readWindow(raf, digest, middle, window)
+                readWindow(raf, digest, middle, window, isActive)
                 val last = (size - window).coerceAtLeast(0L)
-                readWindow(raf, digest, last, window)
+                readWindow(raf, digest, last, window, isActive)
             }
             digest.digest().toHex()
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
         } catch (e: Exception) {
             null
         }
@@ -133,12 +160,14 @@ object DuplicateFinder {
         raf: RandomAccessFile,
         digest: MessageDigest,
         offset: Long,
-        length: Int
+        length: Int,
+        isActive: () -> Boolean
     ) {
         raf.seek(offset)
         val buffer = ByteArray(64 * 1024)
         var remaining = length
         while (remaining > 0) {
+            Cancellation.check(isActive)
             val read = raf.read(buffer, 0, minOf(buffer.size, remaining))
             if (read <= 0) break
             digest.update(buffer, 0, read)
