@@ -5,11 +5,21 @@
 Tidy is a single-module Android app (Kotlin, Jetpack Compose, Material 3).
 
 - `MainActivity` hosts the Compose UI and schedules the weekly reminder.
-- `TidyViewModel` owns scan, duplicate, apps, and trash state.
-- `Scanner` walks shared storage roots and never enters `Android/data`,
-  `Android/obb`, or `.TidyTrash`.
+- `TidyViewModel` owns scan, duplicate, apps, trash, folder, and clutter state.
+  Scan and duplicate jobs are cancelled from the UI with a **Cancel** button.
+- `Scanner` walks shared storage roots through `StorageWalker` and never
+  enters `Android/data`, `Android/obb`, or `.TidyTrash`.
+- `StorageWalker` is the JVM-testable walk. It includes zero-byte files,
+  rolls folder sizes up to each scan root, and records truly empty folders.
 - `DuplicateFinder` groups same-size files, hashes them, and verifies large
-  files before reporting a group.
+  files before reporting a group. Hashing loops check for cancellation.
+- `FolderStats` ranks folders by rolled-up size. `Clutter` classifies empty
+  files, junk extensions, and APKs. `EmptyFolderCleaner` removes a folder
+  only after confirmation and only if `listFiles()` is still empty.
+- `ThumbnailLoader` decodes photo and video thumbnails on a background
+  thread into a bounded `LruCache`. Failures fall back to a category mark.
+- `FilePreview` / `FileOpener` resolve a MIME type and open a file through
+  `FileProvider` and `Intent.ACTION_VIEW`.
 - `TrashStore` is the file-backed trash implementation. `TrashManager` is the
   Android facade that points it at `.TidyTrash` on shared storage.
 - `AppStats` reads per-app sizes through `StorageStatsManager` after Usage
@@ -26,9 +36,13 @@ Tidy is a single-module Android app (Kotlin, Jetpack Compose, Material 3).
   current time rather than the file's old modified time, so a newly trashed
   file cannot be purged on the next scan. Files stay restorable for 30 days.
   Space is reclaimed only by expiry, Delete forever, or Empty trash now.
+- **Empty folders.** Directories are removed only after explicit confirmation,
+  and only if they are still truly empty. `.TidyTrash`, hidden folders,
+  scan roots, `Android/data`, and `Android/obb` are never removed.
 - **Duplicate verification.** Files larger than 50 MB are sampled at the
   start, middle, and end, then fully hashed before a group is shown. One-tap
-  "Select extras" only sees verified copies.
+  "Select extras" only sees verified copies. Zero-byte files are listed as
+  clutter and ignored by duplicate detection.
 - **Signing.** CI may use optional GitHub Actions secrets
   (`SIGNING_KEYSTORE_BASE64`, `SIGNING_KEYSTORE_PASSWORD`,
   `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). If they are absent, the
@@ -50,5 +64,7 @@ GitHub Actions uses the Android SDK already installed on `ubuntu-latest`
 `build-tools;35.0.0`. CI does not request the removed legacy `tools` package.
 
 Unit tests cover trash metadata order, fallback timestamps, restore, 30-day
-expiry, empty trash, duplicate detection (including large-file verification),
+expiry, empty trash, duplicate detection (including large-file verification
+and cancellation), scan cancellation, folder rollup and ranking, clutter
+classification, empty-folder safety, MIME-type mapping, thumbnail sampling,
 and formatting/categorization.
